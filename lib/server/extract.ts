@@ -3,7 +3,7 @@
  * dominant-color palette. Runs entirely inside the page via `page.evaluate`,
  * so the callback below executes in the browser, not Node.
  */
-import type { Page } from "playwright";
+import type { Page } from "@cloudflare/puppeteer";
 
 export interface PageMeta {
   title: string;
