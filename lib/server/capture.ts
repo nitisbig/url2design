@@ -1,9 +1,10 @@
 /**
- * Capture engine: drives headless Chromium to render a URL, then produces a
- * full-page PNG, a base-href-rewritten HTML serialization, and extracted
- * metadata. SSRF validation happens here before any navigation.
+ * Capture engine: drives headless Chromium (Cloudflare Browser Rendering) to
+ * render a URL, then produces a full-page PNG, a base-href-rewritten HTML
+ * serialization, and extracted metadata. SSRF validation happens here before
+ * any navigation.
  */
-import type { Browser } from "playwright";
+import type { Browser } from "@cloudflare/puppeteer";
 
 import { getBrowser } from "@/lib/server/browser";
 import { assertUrlAllowed, UrlNotAllowedError, isPrivateIp } from "@/lib/server/ssrf";
@@ -41,7 +42,8 @@ const USER_AGENT =
   "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 " +
   "(KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36";
 
-// Cap concurrent captures — each Chromium context is heavy.
+// Cap concurrent captures — the free tier allows 3 concurrent browsers and a
+// 10-minute/day budget, so keep this conservative.
 let active = 0;
 const MAX_CONCURRENT = 2;
 const queue: Array<() => void> = [];
@@ -72,15 +74,10 @@ export async function capture(rawUrl: string, opts: CaptureOptions): Promise<Cap
     throw new CaptureError("failed", "Couldn't start the capture engine.");
   }
 
-  const context = await browser.newContext({
-    viewport: VIEWPORT,
-    deviceScaleFactor: opts.scale,
-    userAgent: USER_AGENT,
-    locale: "en-US",
-  });
-
   try {
-    const page = await context.newPage();
+    const page = await browser.newPage();
+    await page.setViewport({ ...VIEWPORT, deviceScaleFactor: opts.scale });
+    await page.setUserAgent(USER_AGENT);
 
     try {
       await page.goto(url, { waitUntil: "load", timeout: NAV_TIMEOUT });
@@ -107,12 +104,13 @@ export async function capture(rawUrl: string, opts: CaptureOptions): Promise<Cap
 
     // Inject a <base> so relative URLs in the saved HTML resolve against the
     // live origin (renders correctly while the source site is online).
-    await page.evaluate((href) => {
+    await page.evaluate((href: string) => {
       if (!document.querySelector("base")) {
         const base = document.createElement("base");
         base.href = href;
-        document.head.prepend(base);
+        document.head.insertBefore(base, document.head.firstChild);
       }
+      return undefined;
     }, finalUrl);
 
     const html = await page.content();
@@ -124,7 +122,8 @@ export async function capture(rawUrl: string, opts: CaptureOptions): Promise<Cap
 
     let png: Buffer;
     try {
-      png = await page.screenshot({ fullPage: opts.fullPage, type: "png" });
+      const shot = await page.screenshot({ fullPage: opts.fullPage, type: "png" });
+      png = Buffer.from(shot);
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       if (/too large|maximum|16384/i.test(message)) {
@@ -147,13 +146,13 @@ export async function capture(rawUrl: string, opts: CaptureOptions): Promise<Cap
     if (err instanceof CaptureError || err instanceof UrlNotAllowedError) throw err;
     throw new CaptureError("failed", "The capture failed unexpectedly.");
   } finally {
-    await context.close().catch(() => {});
+    await browser.close().catch(() => {});
     release();
   }
 }
 
 /** Scroll to the bottom in steps to trigger lazy content, then return to top. */
-async function autoScroll(page: import("playwright").Page): Promise<void> {
+async function autoScroll(page: import("@cloudflare/puppeteer").Page): Promise<void> {
   await page
     .evaluate(async () => {
       await new Promise<void>((resolve) => {

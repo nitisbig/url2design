@@ -7,10 +7,33 @@
  * the hostname string alone is insufficient (decimal IPs, *.localtest.me,
  * and DNS rebinding all bypass it).
  */
-import { lookup } from "node:dns/promises";
 import { isIP } from "node:net";
 
 import { normalizeUrl } from "@/lib/url";
+
+/**
+ * Resolve a hostname to its A/AAAA records via DNS-over-HTTPS.
+ *
+ * The Workers runtime has no node:dns, so we query Cloudflare's 1.1.1.1 DoH
+ * JSON endpoint instead. Returns the list of resolved IP literals; an empty
+ * list means the name didn't resolve (callers treat that as unsafe).
+ */
+async function resolveHost(host: string): Promise<string[]> {
+  const query = async (type: "A" | "AAAA"): Promise<string[]> => {
+    const res = await fetch(
+      `https://1.1.1.1/dns-query?name=${encodeURIComponent(host)}&type=${type}`,
+      { headers: { accept: "application/dns-json" } }
+    );
+    if (!res.ok) return [];
+    const data = (await res.json()) as { Answer?: Array<{ type: number; data: string }> };
+    // RR type 1 = A, 28 = AAAA. Ignore CNAME/other intermediate records.
+    const wanted = type === "A" ? 1 : 28;
+    return (data.Answer ?? []).filter((a) => a.type === wanted).map((a) => a.data);
+  };
+
+  const [v4, v6] = await Promise.all([query("A"), query("AAAA")]);
+  return [...v4, ...v6];
+}
 
 export class UrlNotAllowedError extends Error {
   constructor(message: string) {
@@ -88,13 +111,13 @@ export async function assertUrlAllowed(rawUrl: string): Promise<string> {
   }
 
   // Resolve every address and reject if any is private (DNS-rebinding defense).
-  let addresses: { address: string }[];
+  let addresses: string[];
   try {
-    addresses = await lookup(host, { all: true });
+    addresses = await resolveHost(host);
   } catch {
     throw new UrlNotAllowedError("Couldn't resolve that hostname.");
   }
-  if (addresses.length === 0 || addresses.some((a) => isPrivateIp(a.address))) {
+  if (addresses.length === 0 || addresses.some((addr) => isPrivateIp(addr))) {
     throw new UrlNotAllowedError("That host resolves to a private network.");
   }
 

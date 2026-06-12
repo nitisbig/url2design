@@ -1,0 +1,27 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "url2design",
+  "main": ".open-next/worker.js",
+  "compatibility_date": "2025-06-01",
+  "compatibility_flags": ["nodejs_compat"],
+  "assets": {
+    "directory": ".open-next/assets",
+    "binding": "ASSETS"
+  },
+  "observability": {
+    "enabled": true
+  },
+  // Headless Chromium for the capture engine (lib/server/browser.ts).
+  // Free tier: 10 min browser time/day, 3 concurrent browsers.
+  "browser": {
+    "binding": "BROWSER"
+  },
+  // Object storage for captured PNG/HTML/meta blobs (lib/server/capture-store.ts).
+  // Expiry handled by a 1-day bucket lifecycle rule, not in code.
+  "r2_buckets": [
+    {
+      "binding": "CAPTURES",
+      "bucket_name": "url2design-captures"
+    }
+  ]
+}
